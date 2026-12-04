@@ -7,7 +7,8 @@
     "id": "mock-deterministic-v1",
     "baseUrl": "about:mock://local",
     "apiKeyEnv": "WORKBENCH_MODEL_API_KEY",
-    "note": "provider=mock 时完全离线、零网络请求；后续把 provider 改成 openai-compatible 并设置 apiKeyEnv 即可接真实模型，runner 与任务板无需改动。"
+    "chatPath": "/chat/completions",
+    "note": "默认 provider=mock：完全离线、零网络请求。切换真实模型只改本文件并设置环境变量，不要把密钥写进仓库：1) model.provider 改为 openai-compatible；2) model.baseUrl 改为上游，例如 https://api.openai.com/v1；3) runtime.requireNoNetwork 改为 false（为 true 时 complete() 拒绝调用全局 fetch）；4) export WORKBENCH_MODEL_API_KEY（或 apiKeyEnv 指定的变量）。runner 与任务板不用改。"
   },
   "paths": {
     "tasks": "tasks",
