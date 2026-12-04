@@ -2,10 +2,11 @@
 // flow/model.mjs — v0.2 模型适配层（pilot）
 //   接口契约见 flow/SPEC.md §7。只用 Node 内置模块，零第三方依赖。
 //   provider=mock（默认）：完全离线、确定性输出、按 latencyMs 真实等待；
-//   provider=openai-compatible：只做配置解析，本版本不内置传输层（保持离线）。
-//   本文件不引入任何传输层模块，也不发起外部请求。
+//   provider=openai-compatible：委托 scripts/model 的 fetch 适配器（baseUrl 可注入）。
+//   provider=mock 时本文件的执行路径不调用该适配器，也不发起外部请求。
 // ============================================================================
 import { createHash } from 'node:crypto';
+import { createOpenAiCompatibleAdapter as createTransport } from '../scripts/model/openai-compatible.mjs';
 
 export const PROVIDERS = Object.freeze(['mock', 'openai-compatible']);
 
@@ -30,11 +31,6 @@ export class ModelExecError extends Error {
 
 function digest(input, size = 16) {
   return createHash('sha256').update(String(input)).digest('hex').slice(0, size);
-}
-
-function readEnv(name) {
-  const raw = name ? process.env[name] : '';
-  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 function sleep(ms) {
@@ -163,43 +159,39 @@ export function createMockAdapter(cfg, ctx = {}) {
 }
 
 /**
- * openai-compatible adapter：只解析配置层。
- * 缺 key 抛 ModelConfigError('MODEL_API_KEY_MISSING')；
- * complete() 抛 ModelConfigError('MODEL_TRANSPORT_NOT_BUNDLED')（本版本不内置传输层）。
- * 绝不打印 key 本身。
+ * openai-compatible adapter：密钥仍只从 apiKeyEnv 读取。
+ * 传输层在 scripts/model/openai-compatible.mjs（fetch，可注入 baseUrl / fetchImpl）。
+ * flow 文件显式把 provider 设为 openai-compatible 即表示允许出网；缺省 mock 不走这里。
  */
 export function createOpenAiCompatibleAdapter(cfg, ctx = {}) {
-  const apiKey = readEnv(cfg.apiKeyEnv);
-  if (!apiKey) {
-    throw new ModelConfigError(
-      'MODEL_API_KEY_MISSING',
-      `provider=openai-compatible 需要环境变量 ${cfg.apiKeyEnv} 提供 API key，当前未设置或为空。` +
-        `请先 export ${cfg.apiKeyEnv}=... 再重试；离线自测请保持 provider=mock。`,
-    );
-  }
-  const info = {
-    provider: cfg.provider,
-    id: cfg.id,
-    baseUrl: cfg.baseUrl || '(未配置 baseUrl)',
-    apiKeyEnv: cfg.apiKeyEnv,
-    apiKeyLoaded: true,
-    apiKeyLength: apiKey.length,
-    transport: 'external-not-bundled',
-    offline: false,
-    taskId: ctx.taskId,
-  };
+  const inner = createTransport(
+    {
+      provider: cfg.provider,
+      id: cfg.id,
+      baseUrl: cfg.baseUrl,
+      apiKeyEnv: cfg.apiKeyEnv,
+      chatPath: cfg.chatPath,
+      requireNoNetwork: false,
+    },
+    { requireNoNetwork: false },
+  );
   return {
     provider: cfg.provider,
     id: cfg.id,
-    transport: 'external-not-bundled',
+    transport: inner.transport,
     offline: false,
-    describe: () => ({ ...info }),
-    complete() {
-      throw new ModelConfigError(
-        'MODEL_TRANSPORT_NOT_BUNDLED',
-        `已从 ${cfg.apiKeyEnv} 读取到 API key（长度 ${apiKey.length}），但本版本不内置外部传输层；` +
-          `离线自测请保持 provider=mock。`,
-      );
+    describe: () => ({ ...inner.describe(), taskId: ctx.taskId ?? null }),
+    async complete(prompt, opts = {}) {
+      const started = Date.now();
+      const result = await inner.complete(prompt, opts);
+      const attemptNo = Number(opts.attempt ?? ctx.attempt ?? 1) || 1;
+      return {
+        ...result,
+        latencyMs: Date.now() - started,
+        model: cfg.id,
+        provider: cfg.provider,
+        attempt: attemptNo,
+      };
     },
   };
 }

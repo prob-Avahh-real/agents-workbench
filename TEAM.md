@@ -64,6 +64,7 @@ open_risks:  <没覆盖到的边界，或 none>
 | `node scripts/workbench.mjs run <taskId>` | 执行一条任务，写 `runs/run-<ts>-<taskId>.json` 与 `.log` | 成功 0；任务不存在 1；被依赖阻塞 2；模型层配置错误 3 |
 | `node scripts/workbench.mjs verify` | 对所有依赖已满足的任务跑验收断言 | 全通过 0；有 FAIL 1；任务板为空（配置异常）1 |
 | `node scripts/workbench.mjs verify --strict` | 同上，但把「零覆盖」的 UNVERIFIED 也计入失败 | 有 UNVERIFIED 时 1 |
+| `node scripts/workbench.mjs report` | 读取 `runs/run-*.json`，聚合后原子写入 `runs/reports/<timestamp>.md` | 写出报告 0；没有日志时打印友好提示并 0；日志损坏 1 |
 
 `verify` 的判定分四档，汇总会分别给出断言级与任务级计数：
 
@@ -76,8 +77,8 @@ open_risks:  <没覆盖到的边界，或 none>
 
 模型层：
 
-- `model.provider = "mock"` → 确定性输出、**零网络请求**、不需要任何 API key。
-- 换真实模型只改 `workbench.config.json`，runner 与任务板不动。
+- `model.provider = "mock"` → 确定性输出、**零网络请求**、不需要任何 API key。实现在 `scripts/model/`：`complete(prompt, opts) -> { text, usage }`。
+- 换真实模型只改 `workbench.config.json` 并设置 `apiKeyEnv` 指向的环境变量，runner 与任务板不动。`provider=openai-compatible` 使用 fetch，`baseUrl` 可配置；`runtime.requireNoNetwork=true` 时拒绝调用全局 fetch。密钥不得写入仓库。
 - 运行日志至少包含：`taskId`、`status`、`startedAt`、`endedAt`、`durationMs`、`steps[]`、`exitCode`、`model`。
-- `status` 的终态枚举：`done` / `blocked` / `failed` / `unverified`。下游聚合（比如尚未实现的 `report` 子命令）必须把 `unverified` 当**独立档**，不得当成功。
+- `status` 的终态枚举：`done` / `blocked` / `failed` / `unverified`。`report` 必须把 `unverified` 当**独立档**，不得当成功。
 - 磁盘上只允许出现终态记录：中间态只在内存里推进，落盘走 `.tmp + rename` 原子写。

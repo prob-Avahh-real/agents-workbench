@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // ============================================================================
 // agents-workbench runner
-//   子命令：board | run <taskId> | verify
+//   子命令：board | run <taskId> | verify | report
 //   退出码：0 成功 / 1 任务不存在或验收 FAIL / 2 被 blockedBy 阻塞 / 3 模型层配置错误
 //   契约：TEAM.md 第 6 节「运行契约」；配置：workbench.config.json
 //   只用 Node 内置模块，零第三方依赖，无构建步骤（node v22.22.3 直接可跑）。
@@ -28,7 +28,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-import { ModelConfigError, describeModel, createModel } from './mock-model.mjs';
+import { ModelConfigError, describeModel, createModel } from './model/index.mjs';
+import { EMPTY_REPORT_MESSAGE, loadRunLogs, renderReport } from './report.mjs';
 
 // ---------------------------------------------------------------------------
 // 常量与小工具
@@ -432,6 +433,8 @@ function renderBoard(ctx, tasks) {
   const next = tasks.list.filter((t) => t.status !== 'done' && isReady(t, tasks.byId));
   if (next.length) {
     lines.push(`下一步: ${next.map((t) => `${t.id}(${t.status}, ready)`).join('、')} 可执行`);
+  } else if (tasks.list.length > 0 && tasks.list.every((t) => t.status === 'done')) {
+    lines.push('下一步: 任务板已全部 done');
   } else {
     lines.push('下一步: 没有可执行任务（可能都被 blockedBy 阻塞）');
   }
@@ -542,7 +545,7 @@ async function cmdRun(ctx, taskId, flags) {
   let completion;
   try {
     if (stepDelay) await sleep(stepDelay);
-    completion = adapter.complete(taskPrompt(task), { taskId: task.id });
+    completion = await adapter.complete(taskPrompt(task), { taskId: task.id });
   } catch (error) {
     const execEnd = new Date();
     steps.push(makeStep(1, 'execute', 'fail', execStart, execEnd, `${error.code || error.name}: ${error.message}`));
@@ -576,7 +579,7 @@ async function cmdRun(ctx, taskId, flags) {
       execStart,
       execEnd,
       `provider=${completion.provider} model=${completion.model} transport=${completion.transport} ` +
-        `promptChars=${completion.usage.promptChars} completionChars=${completion.usage.completionChars} deterministic=yes`,
+        `promptChars=${completion.usage.promptChars} completionChars=${completion.usage.completionChars} deterministic=${completion.provider === 'mock' ? 'yes' : 'no'}`,
     ),
   );
   printStep(steps[1]);
@@ -620,7 +623,7 @@ async function cmdRun(ctx, taskId, flags) {
   // --- 第 4 步：验收 verify（逐条跑 acceptance 断言，然后原子落盘终态记录） ---
   const verStart = new Date();
   if (stepDelay) await sleep(stepDelay);
-  const evaluation = evaluateTask(ctx, task);
+  const evaluation = await evaluateTask(ctx, task);
   const verEnd = new Date();
   const failCount = evaluation.failed;
   steps.push(
@@ -661,7 +664,7 @@ async function cmdRun(ctx, taskId, flags) {
   record.acceptanceVerdict = verdict;
   record.strict = flags.strict === true;
   persistRun(ctx, runId, record);
-  out(`  mock 输出首行: ${record.outputPreview}  (prompt-digest=${record.outputDigest})`);
+  out(`  模型输出首行: ${record.outputPreview}  (prompt-digest=${record.outputDigest})`);
   if (verdict === 'UNVERIFIED') {
     out(
       `⚠ WARN: ${task.id} 的 acceptance 零覆盖 → 结论 UNVERIFIED（未验证，不算通过）` +
@@ -694,11 +697,18 @@ function withEnv(name, value, fn) {
   const prev = process.env[name];
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
-  try {
-    return fn();
-  } finally {
+  const restore = () => {
     if (had) process.env[name] = prev;
     else delete process.env[name];
+  };
+  try {
+    const result = fn();
+    if (result && typeof result.then === 'function') return result.finally(restore);
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
   }
 }
 
@@ -765,27 +775,82 @@ function acceptanceRegistry() {
         if (adapter.transport !== 'none') problems.push(`mock adapter transport=${adapter.transport}（应为 none）`);
         if (adapter.offline !== true) problems.push('mock adapter offline !== true');
         const prompt = taskPrompt(ctx.taskFiles.byId.get('W-002') || { id: 'W-002', title: 'probe', owner: '-', status: '-' });
-        const a = adapter.complete(prompt).text;
-        const b = adapter.complete(prompt).text;
-        if (a !== b) problems.push('mock 输出不确定（两次调用不一致）');
+        let fetchHits = 0;
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = () => {
+          fetchHits += 1;
+          throw new Error('NETWORK_BLOCKED');
+        };
+        try {
+          const a = adapter.complete(prompt).text;
+          const b = adapter.complete(prompt).text;
+          if (a !== b) problems.push('mock 输出不确定（两次调用不一致）');
+        } finally {
+          globalThis.fetch = prevFetch;
+        }
+        if (fetchHits !== 0) problems.push(`mock complete() 调用了 fetch ${fetchHits} 次`);
+        const mockSrc = readFileSync(join(ctx.root, 'scripts', 'model', 'mock.mjs'), 'utf8');
+        if (/\bfetch\s*\(|\bhttps?\.request\b|\bnet\.connect\b/.test(mockSrc)) {
+          problems.push('scripts/model/mock.mjs 出现出网调用');
+        }
         if (problems.length) return bad(problems.join('; '));
-        return ok('requireNoNetwork=true, provider=mock, transport=none, 同 prompt 两次输出完全一致');
+        return ok('requireNoNetwork=true, provider=mock, transport=none, 同 prompt 两次输出完全一致，fetch 调用 0 次');
       },
     },
     {
       assertion: 'provider=openai-compatible 时读取 apiKeyEnv 指定的环境变量',
-      check: (ctx) => {
+      check: async (ctx) => {
         const envName = ctx.config.model.apiKeyEnv;
         const probeKey = 'probe-key-not-a-secret';
         try {
-          return withEnv(envName, probeKey, () => {
+          return await withEnv(envName, probeKey, async () => {
             const adapter = createModel(ctx.config, { providerOverride: 'openai-compatible' });
             if (adapter.apiKeyEnv !== envName) return bad(`adapter.apiKeyEnv=${adapter.apiKeyEnv}，期望 ${envName}`);
             if (adapter.apiKeyLoaded !== true) return bad('apiKeyLoaded !== true');
             if (adapter.apiKeyLength !== probeKey.length) {
               return bad(`apiKeyLength=${adapter.apiKeyLength}，期望 ${probeKey.length}`);
             }
-            return ok(`从 ${envName} 读到 key（长度 ${adapter.apiKeyLength}，不打印内容）；baseUrl=${adapter.baseUrl}`);
+            const calls = [];
+            const fetchImpl = async (url, init) => {
+              calls.push({ url, init });
+              return {
+                ok: true,
+                status: 200,
+                async text() {
+                  return JSON.stringify({
+                    choices: [{ message: { content: 'upstream-ok' } }],
+                    usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+                  });
+                },
+              };
+            };
+            const injectedBase = 'http://127.0.0.1:9/v1';
+            const result = await adapter.complete('ping', { fetchImpl, baseUrl: injectedBase });
+            if (calls.length !== 1) return bad(`fetch 调用 ${calls.length} 次，期望 1`);
+            if (calls[0].url !== `${injectedBase}/chat/completions`) return bad(`端点 ${calls[0].url}`);
+            const auth = calls[0].init && calls[0].init.headers ? calls[0].init.headers.Authorization : '';
+            if (auth !== `Bearer ${probeKey}`) return bad('Authorization 未使用 apiKeyEnv 中的值');
+            if (result.text !== 'upstream-ok') return bad(`text=${result.text}`);
+            if (!result.usage || result.usage.completionChars !== 'upstream-ok'.length) return bad('usage 缺失或不完整');
+            if (String(result.text).includes(probeKey)) return bad('响应文本意外包含密钥');
+            let liveHits = 0;
+            const prevFetch = globalThis.fetch;
+            globalThis.fetch = async () => {
+              liveHits += 1;
+              throw new Error('NETWORK_BLOCKED');
+            };
+            try {
+              await adapter.complete('ping');
+              return bad('requireNoNetwork=true 时 complete() 未拒绝出网');
+            } catch (error) {
+              if (error.code !== 'MODEL_NETWORK_FORBIDDEN') return bad(`出网守卫 code=${error.code || error.name}`);
+              if (liveHits !== 0) return bad(`requireNoNetwork 下仍调用了全局 fetch ${liveHits} 次`);
+            } finally {
+              globalThis.fetch = prevFetch;
+            }
+            return ok(
+              `从 ${envName} 读到 key（长度 ${adapter.apiKeyLength}，不打印内容）；注入 baseUrl 后 fetch 1 次；requireNoNetwork 阻止全局 fetch`,
+            );
           });
         } catch (error) {
           return bad(`${error.code || error.name}: ${error.message}`);
@@ -819,6 +884,151 @@ function acceptanceRegistry() {
     },
   ]);
 
+  registry.set('W-003', [
+    {
+      assertion: 'report 子命令能读取全部 run 日志并聚合',
+      check: (ctx) => {
+        const probe = buildProbeBoard(ctx);
+        try {
+          const runs = join(probe, 'runs');
+          mkdirSync(runs, { recursive: true });
+          const tasksBefore = readdirSync(join(probe, 'tasks'))
+            .map((name) => readFileSync(join(probe, 'tasks', name), 'utf8'))
+            .join('\n');
+          writeFileSync(
+            join(runs, 'run-2026-01-01T00-00-00-000Z-T-001.json'),
+            `${JSON.stringify({
+              runId: 'run-a',
+              taskId: 'T-001',
+              status: 'done',
+              outcome: 'success',
+              durationMs: 10,
+              exitCode: 0,
+              startedAt: '2026-01-01T00:00:00.000Z',
+              endedAt: '2026-01-01T00:00:00.010Z',
+            })}\n`,
+          );
+          writeFileSync(
+            join(runs, 'run-2026-01-01T00-00-01-000Z-T-001.json'),
+            `${JSON.stringify({
+              runId: 'run-b',
+              taskId: 'T-001',
+              status: 'failed',
+              outcome: 'failed',
+              durationMs: 15,
+              exitCode: 1,
+              startedAt: '2026-01-01T00:00:01.000Z',
+              endedAt: '2026-01-01T00:00:01.015Z',
+            })}\n`,
+          );
+          writeFileSync(
+            join(runs, 'run-2026-01-01T00-00-02-000Z-T-002.json'),
+            `${JSON.stringify({
+              runId: 'run-c',
+              taskId: 'T-002',
+              status: 'unverified',
+              outcome: 'unverified',
+              durationMs: 7,
+              exitCode: 0,
+              startedAt: '2026-01-01T00:00:02.000Z',
+              endedAt: '2026-01-01T00:00:02.007Z',
+            })}\n`,
+          );
+          writeFileSync(
+            join(runs, 'run-2026-01-01T00-00-03-000Z-T-003.json'),
+            `${JSON.stringify({
+              runId: 'run-d',
+              taskId: 'T-003',
+              status: 'done',
+              outcome: 'unverified',
+              durationMs: 9,
+              exitCode: 0,
+              startedAt: '2026-01-01T00:00:03.000Z',
+              endedAt: '2026-01-01T00:00:03.009Z',
+            })}\n`,
+          );
+          const res = spawnRunner(probe, ['report']);
+          if (res.status !== 0) return bad(`report 退出码 ${res.status}：${res.stderr}`);
+          const tasksAfter = readdirSync(join(probe, 'tasks'))
+            .map((name) => readFileSync(join(probe, 'tasks', name), 'utf8'))
+            .join('\n');
+          if (tasksBefore !== tasksAfter) return bad('report 改写了 tasks/');
+          const reportsDir = join(runs, 'reports');
+          if (!existsSync(reportsDir)) return bad('未写出 runs/reports/');
+          const files = readdirSync(reportsDir).filter((name) => name.endsWith('.md'));
+          if (files.length !== 1) return bad(`报告文件数 ${files.length}，期望 1`);
+          const md = readFileSync(join(reportsDir, files[0]), 'utf8');
+          const merged = `${res.stdout}\n${md}`;
+          if (!merged.includes('| T-001 | failed | 25 | 1 | 2 |')) return bad('T-001 聚合结果不正确');
+          if (!merged.includes('| T-002 | unverified | 7 | 0 | 1 |')) return bad('T-002 聚合结果不正确');
+          if (!merged.includes('| T-003 | unverified | 9 | 0 | 1 |')) return bad('outcome=unverified 被当成了 done');
+          if (!merged.includes('运行档位 done=1 blocked=0 failed=1 unverified=2')) return bad(`运行档位汇总异常：${merged}`);
+          if (!merged.includes('任务档位 done=0 blocked=0 failed=1 unverified=2')) {
+            return bad('unverified 被计入了成功档');
+          }
+          if (!merged.includes('成功只统计 status=done')) return bad('报告未声明 unverified 不是成功');
+          return ok(`聚合 4 条日志 → ${files[0]}；unverified 独立成档，tasks/ 未被改写`);
+        } finally {
+          rmSync(probe, { recursive: true, force: true });
+        }
+      },
+    },
+    {
+      assertion: '输出包含任务 id、状态、耗时、退出码',
+      check: (ctx) => {
+        const probe = buildProbeBoard(ctx);
+        try {
+          const runs = join(probe, 'runs');
+          mkdirSync(runs, { recursive: true });
+          writeFileSync(
+            join(runs, 'run-2026-02-02T00-00-00-000Z-T-009.json'),
+            `${JSON.stringify({
+              runId: 'run-detail',
+              taskId: 'T-009',
+              status: 'blocked',
+              outcome: 'blocked',
+              durationMs: 4,
+              exitCode: 2,
+              endedAt: '2026-02-02T00:00:00.004Z',
+            })}\n`,
+          );
+          const res = spawnRunner(probe, ['report']);
+          if (res.status !== 0) return bad(`report 退出码 ${res.status}：${res.stderr}`);
+          const reportsDir = join(runs, 'reports');
+          const file = readdirSync(reportsDir).find((name) => name.endsWith('.md'));
+          if (!file) return bad('没有 markdown 报告');
+          const md = readFileSync(join(reportsDir, file), 'utf8');
+          const required = ['| taskId | status | durationMs | exitCode | runs |', '| T-009 | blocked | 4 | 2 | 1 |', '| run-detail | T-009 | blocked | 4 | 2 |'];
+          const missing = required.filter((token) => !res.stdout.includes(token) || !md.includes(token));
+          if (missing.length) return bad(`stdout 或报告缺少：${missing.join(' || ')}`);
+          if (!res.stdout.includes(`runs/reports/${file}`)) return bad('stdout 未给出报告路径');
+          return ok(`stdout 与 ${file} 均包含 taskId/status/durationMs/exitCode`);
+        } finally {
+          rmSync(probe, { recursive: true, force: true });
+        }
+      },
+    },
+    {
+      assertion: '无 run 日志时给出友好提示且退出码为 0',
+      check: (ctx) => {
+        const probe = buildProbeBoard(ctx);
+        try {
+          const res = spawnRunner(probe, ['report']);
+          if (res.status !== 0) return bad(`无日志时期望退出码 0，实际 ${res.status}：${res.stderr}`);
+          if (!res.stdout.includes('没有可汇总的运行日志')) return bad(`提示不够明确：${res.stdout}`);
+          if (!res.stdout.includes('node scripts/workbench.mjs run')) return bad('提示未说明下一步');
+          const reportsDir = join(probe, 'runs', 'reports');
+          if (existsSync(reportsDir) && readdirSync(reportsDir).some((name) => name.endsWith('.md'))) {
+            return bad('无日志时仍写出了报告文件');
+          }
+          return ok('无 run-*.json 时打印友好提示，退出码 0，不写空报告');
+        } finally {
+          rmSync(probe, { recursive: true, force: true });
+        }
+      },
+    },
+  ]);
+
   return registry;
 }
 
@@ -828,7 +1038,7 @@ function acceptanceRegistry() {
  * - UNVERIFIED 默认不导致非 0 退出码；`--strict` 下计入失败。
  * 注意：因 blockedBy 未满足而在进任务前被跳过的任务不进入本函数，属 BLOCKED-SKIP 档，不影响退出码。
  */
-function evaluateTask(ctx, task) {
+async function evaluateTask(ctx, task) {
   const checks = acceptanceRegistry().get(task.id);
   let registered = true;
   let results;
@@ -840,15 +1050,16 @@ function evaluateTask(ctx, task) {
       detail: '该 taskId 未在 verify 注册表注册断言检查器（种子任务之外的 id 需要扩展注册表）',
     }));
   } else {
-    results = checks.map((c) => {
+    results = [];
+    for (const c of checks) {
       let r;
       try {
-        r = c.check(ctx);
+        r = await c.check(ctx);
       } catch (error) {
         r = bad(`${error.code || error.name}: ${error.message}`);
       }
-      return { assertion: c.assertion, status: r.status, detail: r.detail };
-    });
+      results.push({ assertion: c.assertion, status: r.status, detail: r.detail });
+    }
   }
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
@@ -868,12 +1079,22 @@ function evaluateTask(ctx, task) {
  * D4 加固：契约退出码需要 CLI 级真实证据，因此在系统临时目录里复制一份 runner +
  * 合成任务板来 spawn 出各退出码。临时目录用完即删，绝不污染交付目录的 tasks/。
  */
+function copyTree(src, dest) {
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    const from = join(src, entry.name);
+    const to = join(dest, entry.name);
+    if (entry.isDirectory()) copyTree(from, to);
+    else if (entry.isFile()) copyFileSync(from, to);
+  }
+}
+
 function buildProbeBoard(ctx) {
   const tmp = mkdtempSync(join(tmpdir(), 'agents-workbench-probe-'));
   mkdirSync(join(tmp, 'scripts'), { recursive: true });
   mkdirSync(join(tmp, 'tasks'), { recursive: true });
-  const scriptsDir = join(ctx.root, 'scripts');
-  for (const file of readdirSync(scriptsDir)) copyFileSync(join(scriptsDir, file), join(tmp, 'scripts', file));
+  // 递归复制：模型层在 scripts/model/，扁平复制会让探针里的 import 解析失败。
+  copyTree(join(ctx.root, 'scripts'), join(tmp, 'scripts'));
   copyFileSync(join(ctx.root, 'workbench.config.json'), join(tmp, 'workbench.config.json'));
   const mkTask = (id, status, blockedBy) => ({
     id,
@@ -1021,7 +1242,7 @@ async function cmdVerify(ctx) {
   out('');
 
   for (const t of satisfied) {
-    const evaluation = evaluateTask(ctx, t);
+    const evaluation = await evaluateTask(ctx, t);
     if (evaluation.verdict === 'PASS') taskPass += 1;
     else if (evaluation.verdict === 'FAIL') taskFail += 1;
     else taskUnverified += 1;
@@ -1107,6 +1328,45 @@ async function cmdVerify(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// report
+// ---------------------------------------------------------------------------
+
+function uniqueReportName(reportsDir, date) {
+  const base = stampOf(date);
+  let candidate = `${base}.md`;
+  let n = 1;
+  while (existsSync(join(reportsDir, candidate))) {
+    n += 1;
+    candidate = `${base}-${n}.md`;
+  }
+  return candidate;
+}
+
+async function cmdReport(ctx) {
+  const runsDir = join(ctx.root, ctx.config.paths.runs);
+  let records;
+  try {
+    records = loadRunLogs(runsDir);
+  } catch (error) {
+    err(`✖ [${error.code || error.name}] ${error.message}`);
+    return EXIT.FAIL;
+  }
+  if (records.length === 0) {
+    out(EMPTY_REPORT_MESSAGE);
+    return EXIT.OK;
+  }
+  const markdown = renderReport(records, { generatedAt: new Date().toISOString() });
+  const reportsDir = join(runsDir, 'reports');
+  mkdirSync(reportsDir, { recursive: true });
+  const name = uniqueReportName(reportsDir, new Date());
+  atomicWrite(join(reportsDir, name), markdown);
+  out(markdown.trimEnd());
+  out('');
+  out(`报告: ${ctx.config.paths.runs}/reports/${name}`);
+  return EXIT.OK;
+}
+
+// ---------------------------------------------------------------------------
 // CLI 入口
 // ---------------------------------------------------------------------------
 
@@ -1135,8 +1395,10 @@ function printUsage(code) {
     '  node scripts/workbench.mjs board              打印花名册 + 任务板',
     '  node scripts/workbench.mjs run <taskId>       执行一条任务（写 runs/ 日志）',
     '  node scripts/workbench.mjs verify             对依赖已满足的任务跑验收断言',
+    '  node scripts/workbench.mjs report             汇总 runs/run-*.json 为 markdown',
     '',
     '退出码: 0 成功 / 1 任务不存在或验收 FAIL / 2 被 blockedBy 阻塞 / 3 模型层配置错误',
+    'report: 0 已写出报告，或没有日志（友好提示）；1 日志损坏',
     '可选参数: --provider=<mock|openai-compatible>  临时覆盖 model.provider（不落盘）',
     '         --strict                              verify/run 下把 UNVERIFIED（零覆盖）计入失败',
     '         --help',
@@ -1174,6 +1436,7 @@ export async function main(argv) {
       return await cmdRun(ctx, rest[0], flags);
     }
     if (command === 'verify') return await cmdVerify(ctx);
+    if (command === 'report') return await cmdReport(ctx);
     err(`✖ 未知子命令：${command}`);
     return printUsage(EXIT.FAIL);
   } catch (error) {
