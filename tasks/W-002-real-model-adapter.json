@@ -1,8 +1,8 @@
 {
   "id": "W-002",
   "title": "接入真实模型适配器（openai-compatible），保留 mock 为默认",
-  "owner": "unassigned",
-  "status": "pending",
+  "owner": "forge",
+  "status": "done",
   "blockedBy": [
     "W-001"
   ],
@@ -20,5 +20,5 @@
     "实现 mock adapter（确定性输出）",
     "实现 openai-compatible adapter（fetch，可注入 baseUrl）"
   ],
-  "result": null
+  "result": "scripts/model 提供 mock 与 openai-compatible（fetch，baseUrl 可注入，密钥只读 apiKeyEnv）。默认 provider 仍为 mock；requireNoNetwork=true 时不调用全局 fetch。runner 不回写 tasks/。"
 }
