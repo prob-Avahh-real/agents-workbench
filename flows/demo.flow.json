@@ -1,12 +1,12 @@
 {
   "id": "demo",
-  "name": "并发编排演示：从需求到发布",
+  "name": "Concurrent orchestration demo: from scope to release",
   "agents": 4,
   "workspace": "runs",
   "model": {
     "provider": "mock",
     "id": "mock-flow-v1",
-    "latencyMs": [300, 500],
+    "latencyMs": [0, 0],
     "failFirst": {
       "T-006": 1
     }
@@ -14,146 +14,146 @@
   "tasks": [
     {
       "id": "T-001",
-      "title": "需求澄清与范围界定",
+      "title": "Clarify scope",
       "role": "analyst",
       "needs": [],
       "acceptance": [
-        "需求范围已书面化并显式列出非目标项",
-        "每个用户故事都有可判定的完成标准"
+        "Scope is written down with explicit non-goals",
+        "Each story has a decidable done condition"
       ],
       "maxAttempts": 2,
-      "steps": ["访谈干系人", "收敛范围", "写入需求摘要"]
+      "steps": ["Interview stakeholders", "Freeze scope", "Write the brief"]
     },
     {
       "id": "T-002",
-      "title": "数据模型与接口契约",
+      "title": "Data model and API contract",
       "role": "architect",
       "needs": ["T-001"],
       "acceptance": [
-        "接口契约覆盖全部字段与类型",
-        "迁移脚本可在失败后回滚"
+        "Contract covers every field and type",
+        "Migration can roll back after failure"
       ],
       "maxAttempts": 2,
-      "steps": ["抽象实体", "冻结接口", "设计迁移"]
+      "steps": ["Abstract entities", "Freeze the contract", "Design migration"]
     },
     {
       "id": "T-003",
-      "title": "后端 API 实现",
+      "title": "Backend API",
       "role": "builder",
       "needs": ["T-002"],
       "acceptance": [
-        "所有端点状态码语义正确",
-        "输入校验与错误码映射完整"
+        "Endpoint status codes match the contract",
+        "Input validation and error mapping are complete"
       ],
       "maxAttempts": 2,
-      "steps": ["实现路由", "接入校验", "接数据库"]
+      "steps": ["Implement routes", "Add validation", "Wire persistence"]
     },
     {
       "id": "T-004",
-      "title": "前端界面实现",
+      "title": "Frontend UI",
       "role": "builder",
       "needs": ["T-002"],
       "acceptance": [
-        "关键路径可完整交互无阻塞",
-        "空态与错误态均有明确提示"
+        "Critical path is fully interactive",
+        "Empty and error states have explicit copy"
       ],
       "maxAttempts": 2,
-      "steps": ["搭页面骨架", "接后端契约", "补齐空态"]
+      "steps": ["Scaffold pages", "Bind the contract", "Fill empty states"]
     },
     {
       "id": "T-005",
-      "title": "单元与集成测试",
+      "title": "Unit and integration tests",
       "role": "builder",
       "needs": ["T-003", "T-004"],
       "acceptance": [
-        "单元测试覆盖核心分支",
-        "集成测试覆盖菱形依赖的两条汇合路径"
+        "Unit tests cover core branches",
+        "Integration tests cover both diamond join paths"
       ],
       "maxAttempts": 2,
-      "steps": ["补单测", "补集成用例", "固化回归集"]
+      "steps": ["Add unit tests", "Add integration cases", "Freeze the regression set"]
     },
     {
       "id": "T-006",
-      "title": "用户文档编写",
+      "title": "User documentation",
       "role": "writer",
       "needs": ["T-002"],
       "acceptance": [
-        "文档含快速上手章节",
-        "命令示例均可直接复制执行"
+        "Docs include a quick-start section",
+        "Command examples can be copied as-is"
       ],
       "maxAttempts": 2,
-      "steps": ["写快速上手", "写配置参考", "校对示例"]
+      "steps": ["Write quick start", "Write config reference", "Proof examples"]
     },
     {
       "id": "T-007",
-      "title": "独立验收",
+      "title": "Independent verification",
       "role": "verifier",
       "needs": ["T-005", "T-006", "T-012"],
       "acceptance": [
-        "验收结论与产物逐条对齐",
-        "未覆盖风险已显式列出"
+        "Verdict matches artifacts item by item",
+        "Uncovered risks are listed"
       ],
       "maxAttempts": 2,
-      "steps": ["重跑验收用例", "交叉核对产物", "登记残余风险"]
+      "steps": ["Rerun acceptance", "Cross-check artifacts", "Record residual risk"]
     },
     {
       "id": "T-008",
-      "title": "并发压测",
+      "title": "Concurrency soak",
       "role": "verifier",
       "needs": ["T-002", "T-011"],
       "acceptance": [
-        "并发 4 时无超时类错误",
-        "P95 延迟在预算之内"
+        "Concurrency 4 produces no timeout errors",
+        "P95 latency stays inside budget"
       ],
       "maxAttempts": 2,
-      "steps": ["按接口契约生成压测负载", "接入可观测性指标", "跑并发档位并汇总延迟分布"]
+      "steps": ["Build load from the contract", "Attach metrics", "Run concurrency tiers"]
     },
     {
       "id": "T-009",
-      "title": "发布说明与变更清单",
+      "title": "Release notes",
       "role": "writer",
       "needs": ["T-007", "T-008"],
       "acceptance": [
-        "每条变更都可追溯到任务 id"
+        "Every change traces to a task id"
       ],
       "maxAttempts": 2,
-      "steps": ["汇总变更", "生成发布说明"]
+      "steps": ["Collect changes", "Write release notes"]
     },
     {
       "id": "T-010",
-      "title": "发布与回归验证",
+      "title": "Release and regression",
       "role": "operator",
       "needs": ["T-009"],
       "acceptance": [
-        "回归套件全绿",
-        "已知限制：Windows 路径尚未覆盖，预期失败!"
+        "Regression suite is green",
+        "Known limit: Windows paths are uncovered, expected failure!"
       ],
       "maxAttempts": 2,
-      "steps": ["灰度发布", "跑回归套件", "记录限制项"]
+      "steps": ["Ship canary", "Run regression", "Record limits"]
     },
     {
       "id": "T-011",
-      "title": "可观测性埋点与告警",
+      "title": "Observability hooks",
       "role": "builder",
       "needs": [],
       "acceptance": [
-        "关键路径均有结构化日志",
-        "告警阈值可配置且有默认值"
+        "Critical path emits structured logs",
+        "Alert thresholds are configurable with defaults"
       ],
       "maxAttempts": 2,
-      "steps": ["接入结构化日志", "定义指标", "配置告警阈值"]
+      "steps": ["Add structured logs", "Define metrics", "Set alert defaults"]
     },
     {
       "id": "T-012",
-      "title": "安全与权限校验",
+      "title": "Security and permission checks",
       "role": "auditor",
       "needs": [],
       "acceptance": [
-        "越权访问被拒绝并留痕",
-        "敏感字段默认脱敏"
+        "Unauthorized access is denied and logged",
+        "Sensitive fields are redacted by default"
       ],
       "maxAttempts": 2,
-      "steps": ["梳理权限矩阵", "补越权用例", "核对脱敏规则"]
+      "steps": ["Map permissions", "Add denial cases", "Check redaction"]
     }
   ]
 }
