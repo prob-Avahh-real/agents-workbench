@@ -1,0 +1,7 @@
+{
+  "id": "forge",
+  "name": "Builder",
+  "relation": "managed",
+  "writeScopes": ["src/", "bin/", "schema/", "runs/"],
+  "reports": "lead"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "verifier",
+  "name": "Flow Verifier",
+  "relation": "managed",
+  "writeScopes": ["runs/"],
+  "reports": "lead"
+}

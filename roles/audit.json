@@ -1,0 +1,7 @@
+{
+  "id": "audit",
+  "name": "Verifier",
+  "relation": "managed",
+  "writeScopes": ["runs/"],
+  "reports": "lead"
+}

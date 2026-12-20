@@ -1,0 +1,7 @@
+{
+  "id": "builder",
+  "name": "Flow Builder",
+  "relation": "managed",
+  "writeScopes": ["runs/"],
+  "reports": "lead"
+}

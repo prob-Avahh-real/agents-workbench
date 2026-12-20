@@ -1,0 +1,7 @@
+{
+  "id": "lead",
+  "name": "Team Lead",
+  "relation": "lead",
+  "writeScopes": ["TEAM.md", "workbench.config.json", "roles/", "flows/"],
+  "reports": "user"
+}

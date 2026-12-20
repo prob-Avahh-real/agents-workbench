@@ -1,0 +1,7 @@
+{
+  "id": "analyst",
+  "name": "Analyst",
+  "relation": "managed",
+  "writeScopes": ["runs/"],
+  "reports": "lead"
+}
